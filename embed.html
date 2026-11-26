@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>R-Base — Embed</title>
+    <link rel="stylesheet" href="/src/styles/tokens.css" />
+    <link rel="stylesheet" href="/src/styles/chrome.css" />
+    <link rel="stylesheet" href="/src/styles/detail.css" />
+    <link rel="stylesheet" href="/src/styles/tags.css" />
+    <link rel="stylesheet" href="/src/styles/schema-editor.css" />
+    <style>
+      .embed-boot-error {
+        margin: 1.5rem;
+        padding: 0.75rem 1rem;
+        border: 1px solid #c62828;
+        border-radius: 6px;
+        background: #ffebee;
+        color: #b71c1c;
+        font-family: system-ui, sans-serif;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app" class="app-root"></div>
+    <script type="module" src="/src/embed-main.ts"></script>
+  </body>
+</html>

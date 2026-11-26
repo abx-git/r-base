@@ -61,6 +61,25 @@ import {
 } from "./lib/project-config";
 import { getWebDavSettings, setWebDavSettings } from "./lib/credentials";
 
+export type StartAppOptions = {
+  /** Kein IndexedDB-Root beim Start; Workspace kommt vom Host (embed.html). */
+  embedMode?: boolean;
+  /** Meldung an fsidx nach strukturellen Änderungen am Workspace. */
+  onHostMutate?: (reason: string) => void;
+};
+
+let hostMutate: ((reason: string) => void) | undefined;
+
+function notifyHostStructure(reason: string): void {
+  hostMutate?.(reason);
+}
+
+function openLocIdInDetail(locId: string): void {
+  const scan = findScanByLocId(appState.scans, locId);
+  if (!scan) return;
+  patchState({ selectedLocId: scan.meta.locId, view: "detail" });
+}
+
 async function applyProjectConfigFromRoot(root: FileSystemDirectoryHandle): Promise<boolean> {
   bindProjectRoot(root);
   let file = await readProjectConfigFromRoot(root);
@@ -94,14 +113,11 @@ async function reloadFromDisk(): Promise<boolean> {
   return createdProject;
 }
 
-async function connectFolder(): Promise<void> {
+export async function connectWorkspaceRoot(
+  handle: FileSystemDirectoryHandle,
+  opts?: { locId?: string | null; message?: string },
+): Promise<void> {
   patchState({ error: "", message: "" });
-  let handle = await pickDirectory();
-  if (!handle) {
-    const restored = await loadRootHandle();
-    if (restored && (await queryWriteAccess(restored))) handle = restored;
-  }
-  if (!handle) return;
   if (!(await queryWriteAccess(handle))) {
     patchState({ error: "Keine Schreibberechtigung für den Ordner." });
     return;
@@ -111,12 +127,17 @@ async function connectFolder(): Promise<void> {
   patchState({ rootHandle: handle, rootLabel: handle.name });
   try {
     const createdProject = await reloadFromDisk();
+    const locId = opts?.locId?.trim();
+    if (locId) openLocIdInDetail(locId);
     patchState({
       listViewSchemaId: null,
-      message: createdProject
-        ? "Stammordner verbunden. Projekt mit „Leeres Basisschema“ angelegt."
-        : "Stammordner verbunden.",
+      message:
+        opts?.message ??
+        (createdProject
+          ? "Stammordner verbunden. Projekt mit „Leeres Basisschema“ angelegt."
+          : "Stammordner verbunden."),
     });
+    notifyHostStructure("root-connected");
   } catch (e) {
     patchState({
       rootHandle: null,
@@ -125,6 +146,16 @@ async function connectFolder(): Promise<void> {
       error: e instanceof Error ? e.message : String(e),
     });
   }
+}
+
+async function connectFolder(): Promise<void> {
+  let handle = await pickDirectory();
+  if (!handle) {
+    const restored = await loadRootHandle();
+    if (restored && (await queryWriteAccess(restored))) handle = restored;
+  }
+  if (!handle) return;
+  await connectWorkspaceRoot(handle);
 }
 
 async function refreshIndexAfterMetaWrite(scan: DatasetScan): Promise<void> {
@@ -188,7 +219,10 @@ async function handleSetFieldHidden(
   }
 }
 
-export function startApp(container: HTMLElement): void {
+export function startApp(container: HTMLElement, options: StartAppOptions = {}): void {
+  hostMutate = options.onHostMutate;
+  const embedMode = options.embedMode === true;
+
   if (window.location.protocol === "file:") {
     patchState({
       error: "R-Base nicht über file:// öffnen. npm run dev und http://localhost:5173 verwenden oder GitHub Pages.",
@@ -199,14 +233,18 @@ export function startApp(container: HTMLElement): void {
     const globalSync = await loadGlobalSync();
     const records = await loadAllRecords();
     patchState({ globalSync, records });
-    const restored = await loadRootHandle();
-    if (restored && (await queryWriteAccess(restored))) {
-      patchState({ rootHandle: restored, rootLabel: restored.name });
-      await reloadFromDisk();
+    if (!embedMode) {
+      const restored = await loadRootHandle();
+      if (restored && (await queryWriteAccess(restored))) {
+        patchState({ rootHandle: restored, rootLabel: restored.name });
+        await reloadFromDisk();
+      }
     }
   })();
 
-  mountShell(container, {
+  mountShell(
+    container,
+    {
     onPickFolder: connectFolder,
     canSync: () => hasWebDavCredentials(),
     onSync: async () => {
@@ -231,6 +269,7 @@ export function startApp(container: HTMLElement): void {
           records,
           message: result.ok ? "Sync abgeschlossen." : "Sync mit Fehlern beendet.",
         });
+        notifyHostStructure("sync");
       } catch (e) {
         patchState({
           syncBusy: false,
@@ -306,6 +345,7 @@ export function startApp(container: HTMLElement): void {
             message: `CSV: ${result.created} neu, ${result.updated} aktualisiert, ${result.skipped} übersprungen.${tagNote} Gespeichert unter ${result.storedPath}.`,
             error: result.errors.length ? result.errors.slice(0, 8).join(" · ") : "",
           });
+          if (result.created > 0 || result.updated > 0) notifyHostStructure("csv-import");
         } catch (e) {
           patchState({ error: e instanceof Error ? e.message : String(e) });
         }
@@ -335,6 +375,7 @@ export function startApp(container: HTMLElement): void {
         view: "detail",
         message: "Datensatz angelegt.",
       });
+      notifyHostStructure("dataset-create");
     },
     onMetaChange: async (partial) => {
       const scan = getSelectedScan();
@@ -372,6 +413,7 @@ export function startApp(container: HTMLElement): void {
           await reloadFromDisk();
         });
         patchState({ message: `${files.length} Datei(en) hinzugefügt.` });
+        notifyHostStructure("files-add");
       } catch (e) {
         reportMetaSaveError(e);
       }
@@ -403,6 +445,7 @@ export function startApp(container: HTMLElement): void {
           await reloadFromDisk();
         });
         patchState({ message: "Datei gelöscht." });
+        notifyHostStructure("file-delete");
       } catch (e) {
         reportMetaSaveError(e);
       }
@@ -430,6 +473,7 @@ export function startApp(container: HTMLElement): void {
         message: "ID geändert.",
         error: "",
       });
+      notifyHostStructure("dataset-rename");
     },
     onSoftDeleteDataset: async () => {
       if (!appState.rootHandle) return;
@@ -449,6 +493,7 @@ export function startApp(container: HTMLElement): void {
           message: "Datensatz nach „deleted“ verschoben. Strg+Z / ⌘Z zum Zurückholen.",
           error: "",
         });
+        notifyHostStructure("dataset-soft-delete");
       } catch (e) {
         patchState({ error: e instanceof Error ? e.message : String(e) });
       }
@@ -488,6 +533,7 @@ export function startApp(container: HTMLElement): void {
         message: `${ok} Datensätze nach „deleted“ verschoben. Strg+Z / ⌘Z je einen zurück.`,
         error: errors.length ? errors.slice(0, 6).join(" · ") : "",
       });
+      notifyHostStructure("dataset-soft-delete");
     },
     onSetFieldHidden: handleSetFieldHidden,
     onBulkAssignTag: async (locIds, rawTag) => {
@@ -535,11 +581,14 @@ export function startApp(container: HTMLElement): void {
           message: "Löschen rückgängig gemacht.",
           error: "",
         });
+        notifyHostStructure("dataset-restore");
       } catch (e) {
         pushUndo(action);
         patchState({ error: e instanceof Error ? e.message : String(e) });
       }
     },
     onRerender: () => forceAppRerender(),
-  });
+    },
+    { hideFolderPicker: embedMode },
+  );
 }

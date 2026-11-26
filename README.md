@@ -33,6 +33,8 @@ BASE_PATH=/r-base/ npm run build
 
 **Deployment:** Push auf `main` startet den Workflow [.github/workflows/pages.yml](.github/workflows/pages.yml) (GitHub Actions → Pages). Live: [https://abx-git.github.io/r-base/](https://abx-git.github.io/r-base/)
 
+**Embed (fsidx):** [https://abx-git.github.io/r-base/embed.html](https://abx-git.github.io/r-base/embed.html) — Host-Protokoll `r-base/host-v1` (`host-ready`, `host-root` mit `FileSystemDirectoryHandle`, `host-mutated`). Query: `embed=1`, `parentOrigin`, optional `locId`.
+
 In **Settings → Pages** muss die Quelle **GitHub Actions** sein (einmalig nach dem ersten Push).
 
 ## Synology WebDAV & CORS

@@ -7,6 +7,12 @@ export default defineConfig({
     outDir: "dist",
     assetsDir: "assets",
     sourcemap: true,
+    rollupOptions: {
+      input: {
+        main: "index.html",
+        embed: "embed.html",
+      },
+    },
   },
   server: {
     port: 5173,

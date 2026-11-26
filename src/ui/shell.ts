@@ -244,7 +244,15 @@ function chromeMenuGroup(label: string, buttons: HTMLElement[]): HTMLElement {
   return group;
 }
 
-function renderTopBar(root: HTMLElement, handlers: ShellHandlers): void {
+export type ShellMountOptions = {
+  hideFolderPicker?: boolean;
+};
+
+function renderTopBar(
+  root: HTMLElement,
+  handlers: ShellHandlers,
+  mountOptions: ShellMountOptions,
+): void {
   const header = el("header", "chrome-header");
   const title = el("span", "chrome-title");
   title.textContent = "R-Base";
@@ -255,6 +263,10 @@ function renderTopBar(root: HTMLElement, handlers: ShellHandlers): void {
   folderBtn.textContent = appState.rootHandle ? "Stammordner…" : "Stammordner verbinden…";
   folderBtn.title = "Lokalen Datenordner wählen oder wechseln";
   folderBtn.addEventListener("click", () => void handlers.onPickFolder());
+  if (mountOptions.hideFolderPicker) {
+    folderBtn.hidden = true;
+    folderBtn.style.display = "none";
+  }
 
   const syncBtn = el("button", "btn btn-primary chrome-header-btn");
   syncBtn.type = "button";
@@ -1599,7 +1611,11 @@ function installShellKeyboardNav(): void {
 
 let handlersRef: ShellHandlers | null = null;
 
-export function mountShell(container: HTMLElement, handlers: ShellHandlers): void {
+export function mountShell(
+  container: HTMLElement,
+  handlers: ShellHandlers,
+  mountOptions: ShellMountOptions = {},
+): void {
   handlersRef = handlers;
   installShellKeyboardNav();
   subscribePersistIndicator(syncChromePersistIndicator);
@@ -1610,7 +1626,7 @@ export function mountShell(container: HTMLElement, handlers: ShellHandlers): voi
     container.replaceChildren();
     clearPreview();
     renderMessages(container);
-    renderTopBar(container, handlers);
+    renderTopBar(container, handlers, mountOptions);
     const body = el("div", "layout-body");
     renderSidebar(body, handlers);
     const main = el("main", "main-pane");
