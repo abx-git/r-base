@@ -21,10 +21,71 @@ export type SchemaPdfExportOptions = {
 
 type PdfPageInsert = { afterPageIndex: number; bytes: Uint8Array[] };
 
-async function mergeAttachedPdfPages(jspdfBlob: Blob, inserts: PdfPageInsert[]): Promise<Blob> {
-  if (!inserts.length) return jspdfBlob;
+type CoverTocLink = { yMm: number; lineMm: number; jspdfPageOneBased: number };
+
+const PAGE_W = 210;
+const PAGE_H = 297;
+const MARGIN = 17;
+const MM_TO_PT = 72 / 25.4;
+
+function buildPageRemap(mainPageCount: number, insertedAfter: Map<number, number>): number[] {
+  const remap = new Array<number>(mainPageCount);
+  let offset = 0;
+  for (let i = 0; i < mainPageCount; i++) {
+    remap[i] = i + offset;
+    offset += insertedAfter.get(i) ?? 0;
+  }
+  return remap;
+}
+
+function tocLinkRectPdfPoints(yMm: number, lineMm: number): [number, number, number, number] {
+  const x1 = MARGIN * MM_TO_PT;
+  const x2 = (PAGE_W - MARGIN) * MM_TO_PT;
+  const topMm = yMm - lineMm * 0.75;
+  const botMm = yMm + lineMm * 0.35;
+  const y1 = (PAGE_H - botMm) * MM_TO_PT;
+  const y2 = (PAGE_H - topMm) * MM_TO_PT;
+  return [x1, y1, x2, y2];
+}
+
+async function applyCoverTocLinks(
+  pdfBytes: Uint8Array,
+  links: Array<{ yMm: number; lineMm: number; targetPageIndex0: number }>,
+): Promise<Uint8Array> {
+  if (!links.length) return pdfBytes;
+  const { PDFDocument, PDFName } = await import("pdf-lib");
+  const doc = await PDFDocument.load(pdfBytes);
+  const cover = doc.getPages()[0];
+  if (!cover) return pdfBytes;
+
+  const annotRefs = links.map((link) => {
+    const target = doc.getPages()[link.targetPageIndex0];
+    if (!target) return null;
+    return doc.context.register(
+      doc.context.obj({
+        Type: "Annot",
+        Subtype: "Link",
+        Rect: tocLinkRectPdfPoints(link.yMm, link.lineMm),
+        Border: [0, 0, 0],
+        Dest: [target.ref, "XYZ", null, null, null],
+      }),
+    );
+  });
+  const valid = annotRefs.filter((r): r is NonNullable<typeof r> => r != null);
+  if (!valid.length) return pdfBytes;
+  cover.node.set(PDFName.of("Annots"), doc.context.obj(valid));
+  return new Uint8Array(await doc.save());
+}
+
+async function mergeAttachedPdfPages(
+  jspdfBytes: Uint8Array,
+  inserts: PdfPageInsert[],
+): Promise<{ bytes: Uint8Array; insertedAfter: Map<number, number> }> {
+  const insertedAfter = new Map<number, number>();
+  if (!inserts.length) return { bytes: jspdfBytes, insertedAfter };
+
   const { PDFDocument } = await import("pdf-lib");
-  const mainPdf = await PDFDocument.load(await jspdfBlob.arrayBuffer());
+  const mainPdf = await PDFDocument.load(jspdfBytes);
   const byAfter = new Map<number, Uint8Array[]>();
   for (const ins of inserts) {
     const list = byAfter.get(ins.afterPageIndex) ?? [];
@@ -44,6 +105,7 @@ async function mergeAttachedPdfPages(jspdfBlob: Blob, inserts: PdfPageInsert[]):
         const att = await PDFDocument.load(raw);
         const indices = att.getPageIndices();
         if (!indices.length) continue;
+        insertedAfter.set(i, (insertedAfter.get(i) ?? 0) + indices.length);
         const pages = await out.copyPages(att, indices);
         for (const p of pages) out.addPage(p);
       } catch {
@@ -51,13 +113,9 @@ async function mergeAttachedPdfPages(jspdfBlob: Blob, inserts: PdfPageInsert[]):
       }
     }
   }
-  const saved = await out.save();
-  return new Blob([new Uint8Array(saved)], { type: "application/pdf" });
+  return { bytes: new Uint8Array(await out.save()), insertedAfter };
 }
 
-const PAGE_W = 210;
-const PAGE_H = 297;
-const MARGIN = 17;
 const CONTENT_W = PAGE_W - MARGIN * 2;
 const FOOTER_Y = PAGE_H - 11;
 const BODY_BOTTOM = FOOTER_Y - 6;
@@ -113,6 +171,7 @@ export async function buildSchemaPdf(
   const includeAttachedPdfs = options.includeAttachedPdfs !== false;
   const datasets = scansForSchemaExport(scans, schema);
   const pdfInserts: PdfPageInsert[] = [];
+  const coverTocLinks: CoverTocLink[] = [];
   const exportStamp = new Date().toLocaleString("de-DE");
   const doc = new jsPDF({ unit: "mm", format: "a4", compress: true });
 
@@ -396,7 +455,8 @@ export async function buildSchemaPdf(
       for (const part of parts) {
         if (tocY > BODY_BOTTOM - 8) break;
         doc.setTextColor(...LINK_COLOR);
-        doc.textWithLink(part, MARGIN, tocY, { pageNumber: target, maxWidth: CONTENT_W });
+        doc.text(part, MARGIN, tocY, { maxWidth: CONTENT_W });
+        coverTocLinks.push({ yMm: tocY, lineMm: lineAdvance, jspdfPageOneBased: target });
         tocY += lineAdvance;
       }
       tocY += 1.2;
@@ -409,9 +469,26 @@ export async function buildSchemaPdf(
     setInk();
   }
 
-  const jspdfBlob = doc.output("blob");
-  if (!includeAttachedPdfs || !pdfInserts.length) return jspdfBlob;
-  return mergeAttachedPdfPages(jspdfBlob, pdfInserts);
+  const jspdfPageCount = doc.getNumberOfPages();
+  let pdfBytes = new Uint8Array(doc.output("arraybuffer"));
+  let pageRemap: number[] | null = null;
+
+  if (includeAttachedPdfs && pdfInserts.length) {
+    const merged = await mergeAttachedPdfPages(pdfBytes, pdfInserts);
+    pdfBytes = merged.bytes;
+    pageRemap = buildPageRemap(jspdfPageCount, merged.insertedAfter);
+  }
+
+  if (includeCover && coverTocLinks.length) {
+    const resolved = coverTocLinks.map((l) => ({
+      yMm: l.yMm,
+      lineMm: l.lineMm,
+      targetPageIndex0: pageRemap ? pageRemap[l.jspdfPageOneBased - 1]! : l.jspdfPageOneBased - 1,
+    }));
+    pdfBytes = await applyCoverTocLinks(pdfBytes, resolved);
+  }
+
+  return new Blob([pdfBytes], { type: "application/pdf" });
 }
 
 export function schemaPdfFilename(schema: DatasetSchemaDefinition): string {
