@@ -27,7 +27,7 @@ export function openSchemaHtmlExportModal(
   const intro = document.createElement("p");
   intro.className = "muted";
   intro.textContent =
-    "Unterordner im Stamm — Datensätze und Reihenfolge wie in der Tabelle. Layout/Bilder laut „Exportformular“.";
+    "Unterordner im Stamm — Datensätze und Reihenfolge wie in der Tabelle. Layout, Bilder & PDFs (Viewer) laut „Exportformular“.";
 
   const schemaLabel = document.createElement("label");
   schemaLabel.className = "schema-export-row";
