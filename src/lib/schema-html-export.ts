@@ -1,5 +1,5 @@
 import type { DatasetScan } from "./fs-local";
-import { isImagePath, readFileAtPath } from "./fs-local";
+import { isImagePath, isPdfPath, readFileAtPath } from "./fs-local";
 import type { DatasetSchemaDefinition } from "./dataset-schema-types";
 import { exportBlocksForSchema } from "./export-placement-editor";
 import { fieldDefByKey } from "./meta-field-access";
@@ -153,6 +153,30 @@ a:hover { text-decoration: underline; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.doc-list { list-style: none; margin: 0; padding: 0; }
+.doc-list li {
+  border-bottom: 1px solid var(--line);
+  padding: 0.55rem 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+.doc-list li:last-child { border-bottom: none; }
+.doc-list .doc-name { flex: 1; min-width: 10rem; font-size: 0.95rem; }
+.doc-list .doc-meta { font-size: 0.75rem; color: var(--muted); font-family: var(--mono); }
+.pdf-viewer-body { margin: 0; display: flex; flex-direction: column; min-height: 100vh; }
+.pdf-viewer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+  padding: 0.65rem 1.25rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.pdf-viewer-bar .title { font-size: 0.9rem; font-weight: 600; flex: 1; min-width: 8rem; }
+.pdf-viewer-frame { flex: 1; width: 100%; border: none; min-height: 70vh; background: var(--bg); }
 .toc-list { list-style: none; margin: 0; padding: 0; }
 .toc-list li {
   border-bottom: 1px solid var(--line);
@@ -177,6 +201,37 @@ a:hover { text-decoration: underline; }
   .field-row { grid-template-columns: 1fr; gap: 0.25rem; }
 }
 `;
+
+const PDF_VIEWER_HTML = `<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PDF · R-Base Export</title>
+  <link rel="stylesheet" href="site.css" />
+</head>
+<body class="pdf-viewer-body">
+  <header class="pdf-viewer-bar">
+    <a class="back" id="pdf-back" href="index.html">← Zurück</a>
+    <span class="title" id="pdf-title">PDF</span>
+  </header>
+  <iframe class="pdf-viewer-frame" id="pdf-frame" title="PDF-Dokument"></iframe>
+  <script>
+    (function () {
+      var q = new URLSearchParams(location.search);
+      var src = q.get("src");
+      var back = q.get("back");
+      var title = q.get("title");
+      if (back) document.getElementById("pdf-back").setAttribute("href", back);
+      if (title) {
+        document.getElementById("pdf-title").textContent = title;
+        document.title = title + " · R-Base Export";
+      }
+      if (src) document.getElementById("pdf-frame").src = new URL(src, location.href).href;
+    })();
+  </script>
+</body>
+</html>`;
 
 function pageShell(
   title: string,
@@ -227,6 +282,38 @@ async function copyImageAsset(
   return `../assets/images/${pageSlug}/${safeBase}`;
 }
 
+async function copyPdfAsset(
+  scan: DatasetScan,
+  filePath: string,
+  documentsDir: FileSystemDirectoryHandle,
+  pageSlug: string,
+): Promise<string | null> {
+  const file = await readFileAtPath(scan.handle, filePath);
+  if (!file) return null;
+  const mime = (file.type || "").toLowerCase();
+  if (mime !== "application/pdf" && !isPdfPath(filePath)) return null;
+  const base = filePath.split("/").pop() ?? "document.pdf";
+  const safeBase =
+    slugForExportPath(base.replace(/\.[^.]+$/, "")) +
+    (base.includes(".") ? base.slice(base.lastIndexOf(".")) : ".pdf");
+  const pageDir = await getDirectoryAtPath(documentsDir, pageSlug, { create: true });
+  await writeFileInFolder(pageDir, safeBase, file);
+  return `documents/${pageSlug}/${safeBase}`;
+}
+
+function pdfViewerHref(
+  assetRelativePath: string,
+  datasetPageHref: string,
+  displayName: string,
+): string {
+  const params = new URLSearchParams({
+    src: assetRelativePath,
+    back: datasetPageHref,
+    title: displayName,
+  });
+  return `../assets/pdf-viewer.html?${params.toString()}`;
+}
+
 export function schemaHtmlExportDirName(schema: DatasetSchemaDefinition): string {
   const date = new Date().toISOString().slice(0, 10);
   const time = new Date().toISOString().slice(11, 16).replace(":", "");
@@ -253,9 +340,11 @@ export async function writeSchemaHtmlExportToRoot(
   const exportRoot = await getDirectoryAtPath(root, relativeDir, { create: true });
   const assetsDir = await getDirectoryAtPath(exportRoot, "assets", { create: true });
   const imagesDir = await getDirectoryAtPath(assetsDir, "images", { create: true });
+  const documentsDir = await getDirectoryAtPath(assetsDir, "documents", { create: true });
   const pagesDir = await getDirectoryAtPath(exportRoot, "datasets", { create: true });
 
   await writeTextInFolder(assetsDir, "site.css", SITE_CSS);
+  await writeTextInFolder(assetsDir, "pdf-viewer.html", PDF_VIEWER_HTML);
 
   const blocks = exportBlocksForSchema(schema);
   const entries: { href: string; loc: string; bez: string }[] = [];
@@ -305,8 +394,10 @@ export async function writeSchemaHtmlExportToRoot(
         body += `<section class="card"><h2>Nicht platziert</h2><dl class="field-grid">${rows}</dl></section>`;
       } else if (block.kind === "files") {
         const images = meta.files.filter((f) => isImagePath(f.path));
-        if (!images.length) continue;
-        const sectionTitle = block.title?.trim() || "Bilder";
+        const pdfs = meta.files.filter((f) => isPdfPath(f.path));
+        if (!images.length && !pdfs.length) continue;
+        const sectionTitle = block.title?.trim() || (images.length && pdfs.length ? "Dateien" : images.length ? "Bilder" : "PDF-Dokumente");
+        const parts: string[] = [];
         const figures: string[] = [];
         for (const ref of images) {
           const src = await copyImageAsset(scan, ref.path, imagesDir, pageSlug);
@@ -316,8 +407,26 @@ export async function writeSchemaHtmlExportToRoot(
             `<figure><img src="${escapeHtml(src)}" alt="${escapeHtml(caption)}" loading="lazy" /><figcaption>${escapeHtml(caption)}</figcaption></figure>`,
           );
         }
-        if (!figures.length) continue;
-        body += `<section class="card"><h2>${escapeHtml(sectionTitle)}</h2><div class="gallery">${figures.join("")}</div></section>`;
+        if (figures.length) {
+          parts.push(`<div class="gallery">${figures.join("")}</div>`);
+        }
+        const datasetSelfHref = `./${fileName}`;
+        const docItems: string[] = [];
+        for (const ref of pdfs) {
+          const rel = await copyPdfAsset(scan, ref.path, documentsDir, pageSlug);
+          if (!rel) continue;
+          const caption = ref.path.split("/").pop() ?? ref.path;
+          const sizeKb = ref.size > 0 ? `${Math.round(ref.size / 1024)} KB` : "";
+          const href = pdfViewerHref(rel, datasetSelfHref, caption);
+          docItems.push(
+            `<li><a class="doc-name" href="${escapeHtml(href)}">${escapeHtml(caption)}</a>${sizeKb ? `<span class="doc-meta">${escapeHtml(sizeKb)}</span>` : ""}</li>`,
+          );
+        }
+        if (docItems.length) {
+          parts.push(`<ul class="doc-list">${docItems.join("")}</ul>`);
+        }
+        if (!parts.length) continue;
+        body += `<section class="card"><h2>${escapeHtml(sectionTitle)}</h2>${parts.join("")}</section>`;
       } else if (block.kind === "obsolete") {
         const obsolete = listObsoleteFields(meta, schema).filter(
           (e) => !isEmptyExportValue(formatObsoleteValue(e.value)),

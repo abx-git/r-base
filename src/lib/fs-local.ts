@@ -235,6 +235,10 @@ export function isImagePath(path: string): boolean {
   return /\.(jpe?g|png|gif|webp|svg)$/i.test(path);
 }
 
+export function isPdfPath(path: string): boolean {
+  return /\.pdf$/i.test(path);
+}
+
 export async function softDeleteDataset(
   root: FileSystemDirectoryHandle,
   scan: DatasetScan,
