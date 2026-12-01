@@ -63,6 +63,16 @@ export function openSchemaPdfExportModal(
   coverCb.checked = true;
   optCover.append(coverCb, document.createTextNode(" Deckblatt mit Übersicht"));
 
+  const optAttach = document.createElement("label");
+  optAttach.className = "schema-export-check";
+  const attachCb = document.createElement("input");
+  attachCb.type = "checkbox";
+  attachCb.checked = true;
+  optAttach.append(
+    attachCb,
+    document.createTextNode(" Angehängte PDFs nach jedem Datenblatt einbinden (Exportformular → Dateien)"),
+  );
+
   const actions = document.createElement("div");
   actions.className = "modal-actions";
   const cancelBtn = document.createElement("button");
@@ -94,6 +104,7 @@ export function openSchemaPdfExportModal(
     void buildSchemaPdf(schema, scans, {
       omitEmptyOptional: emptyCb.checked,
       includeCover: coverCb.checked,
+      includeAttachedPdfs: attachCb.checked,
     })
       .then((blob) => {
         const filename = schemaPdfFilename(schema);
@@ -111,7 +122,7 @@ export function openSchemaPdfExportModal(
 
   actions.append(cancelBtn, exportBtn);
   dialog.append(title, intro, schemaLabel, filterNote);
-  dialog.append(optEmpty, optCover, actions);
+  dialog.append(optEmpty, optCover, optAttach, actions);
   backdrop.append(dialog);
   document.body.append(backdrop);
   schemaSelect.focus();

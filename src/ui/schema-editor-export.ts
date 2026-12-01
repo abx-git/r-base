@@ -355,7 +355,9 @@ function renderExportFilesContainerEditor(
   head.append(titleIn, widthSel, removeBtn);
   box.append(
     head,
-    hint("Alle Bilddateien des Datensatz-Ordners werden im PDF eingebettet (Raster entsprechend der Breite)."),
+    hint(
+      "Bilddateien werden im PDF eingebettet; PDF-Anlagen können nach dem Datenblatt angefügt werden (Option im Export-Dialog).",
+    ),
   );
   return box;
 }

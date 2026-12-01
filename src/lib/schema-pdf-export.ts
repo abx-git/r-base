@@ -1,5 +1,5 @@
 import type { DatasetScan } from "./fs-local";
-import { isImagePath, readFileAtPath } from "./fs-local";
+import { isImagePath, isPdfPath, readFileAtPath } from "./fs-local";
 import type { DatasetSchemaDefinition } from "./dataset-schema-types";
 import { exportBlocksForSchema } from "./export-placement-editor";
 import { fieldDefByKey } from "./meta-field-access";
@@ -15,7 +15,45 @@ import {
 export type SchemaPdfExportOptions = {
   omitEmptyOptional?: boolean;
   includeCover?: boolean;
+  /** PDF-Dateien aus dem Datensatz-Ordner nach dem Datenblatt anfügen (Exportformular → Dateien). */
+  includeAttachedPdfs?: boolean;
 };
+
+type PdfPageInsert = { afterPageIndex: number; bytes: Uint8Array[] };
+
+async function mergeAttachedPdfPages(jspdfBlob: Blob, inserts: PdfPageInsert[]): Promise<Blob> {
+  if (!inserts.length) return jspdfBlob;
+  const { PDFDocument } = await import("pdf-lib");
+  const mainPdf = await PDFDocument.load(await jspdfBlob.arrayBuffer());
+  const byAfter = new Map<number, Uint8Array[]>();
+  for (const ins of inserts) {
+    const list = byAfter.get(ins.afterPageIndex) ?? [];
+    list.push(...ins.bytes);
+    byAfter.set(ins.afterPageIndex, list);
+  }
+
+  const out = await PDFDocument.create();
+  const pageCount = mainPdf.getPageCount();
+  for (let i = 0; i < pageCount; i++) {
+    const [copied] = await out.copyPages(mainPdf, [i]);
+    out.addPage(copied);
+    const attachments = byAfter.get(i);
+    if (!attachments?.length) continue;
+    for (const raw of attachments) {
+      try {
+        const att = await PDFDocument.load(raw);
+        const indices = att.getPageIndices();
+        if (!indices.length) continue;
+        const pages = await out.copyPages(att, indices);
+        for (const p of pages) out.addPage(p);
+      } catch {
+        /* Einzeldatei überspringen */
+      }
+    }
+  }
+  const saved = await out.save();
+  return new Blob([new Uint8Array(saved)], { type: "application/pdf" });
+}
 
 const PAGE_W = 210;
 const PAGE_H = 297;
@@ -72,7 +110,9 @@ export async function buildSchemaPdf(
   const { jsPDF } = await import("jspdf");
   const omitEmpty = options.omitEmptyOptional !== false;
   const includeCover = options.includeCover !== false;
+  const includeAttachedPdfs = options.includeAttachedPdfs !== false;
   const datasets = scansForSchemaExport(scans, schema);
+  const pdfInserts: PdfPageInsert[] = [];
   const exportStamp = new Date().toLocaleString("de-DE");
   const doc = new jsPDF({ unit: "mm", format: "a4", compress: true });
 
@@ -208,6 +248,8 @@ export async function buildSchemaPdf(
     doc.text(titleLines, MARGIN, y);
     y += titleLines.length * 7.2 + 4;
 
+    let attachedPdfBytes: Uint8Array[] = [];
+
     for (const block of blocks) {
       if (block.kind === "fields") {
         const keys = filterExportFieldKeys(schema, meta, block.fieldKeys, omitEmpty);
@@ -228,9 +270,13 @@ export async function buildSchemaPdf(
         }
       } else if (block.kind === "files") {
         const images = meta.files.filter((f) => isImagePath(f.path));
-        if (!images.length) continue;
+        const pdfs = meta.files.filter((f) => isPdfPath(f.path));
+        if (!images.length && !pdfs.length) continue;
+
+        const sectionFallback =
+          images.length && pdfs.length ? "Dateien" : images.length ? "Bilder" : "PDF-Anlagen";
         if (block.title?.trim()) drawSectionTitle(block.title.trim());
-        else drawSectionTitle("Bilder");
+        else if (images.length || pdfs.length) drawSectionTitle(sectionFallback);
 
         const cols = (block.colSpan ?? 12) >= 8 ? 3 : 2;
         const gap = 3;
@@ -280,6 +326,33 @@ export async function buildSchemaPdf(
         }
         if (col > 0) y = rowY + rowMaxH + 4;
         y += 2;
+
+        if (includeAttachedPdfs && pdfs.length) {
+          for (const ref of pdfs) {
+            const file = await readFileAtPath(scan.handle, ref.path);
+            if (!file) continue;
+            attachedPdfBytes.push(new Uint8Array(await file.arrayBuffer()));
+          }
+          const pdfNames = pdfs
+            .map((ref) => ref.path.split("/").pop() ?? ref.path)
+            .filter((name) => name.length > 0);
+          if (pdfNames.length) {
+            ensureSpace(8);
+            setMuted();
+            doc.setFont("helvetica", "normal");
+            doc.setFontSize(8);
+            doc.text(
+              pdfNames.length === 1
+                ? `Anlage: „${pdfNames[0]}“ folgt auf den nächsten Seiten.`
+                : `Anlagen (${pdfNames.length} PDFs) folgen auf den nächsten Seiten.`,
+              MARGIN,
+              y + 2,
+              { maxWidth: CONTENT_W },
+            );
+            setInk();
+            y += 10;
+          }
+        }
       } else if (block.kind === "obsolete") {
         const obsolete = listObsoleteFields(meta, schema).filter(
           (e) => !isEmptyExportValue(formatObsoleteValue(e.value)),
@@ -291,6 +364,10 @@ export async function buildSchemaPdf(
           drawFieldRow(entry.key, formatObsoleteValue(entry.value));
         }
       }
+    }
+
+    if (includeAttachedPdfs && attachedPdfBytes.length) {
+      pdfInserts.push({ afterPageIndex: pageNum - 1, bytes: attachedPdfBytes });
     }
 
     y += 4;
@@ -332,7 +409,9 @@ export async function buildSchemaPdf(
     setInk();
   }
 
-  return doc.output("blob");
+  const jspdfBlob = doc.output("blob");
+  if (!includeAttachedPdfs || !pdfInserts.length) return jspdfBlob;
+  return mergeAttachedPdfPages(jspdfBlob, pdfInserts);
 }
 
 export function schemaPdfFilename(schema: DatasetSchemaDefinition): string {
